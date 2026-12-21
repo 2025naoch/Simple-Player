@@ -1,7 +1,6 @@
 package com.naochan.simpleplayer
 
 import android.Manifest
-import android.content.ComponentName
 import android.content.pm.PackageManager
 import android.database.Cursor
 import android.net.Uri
@@ -10,176 +9,466 @@ import android.os.Bundle
 import android.provider.MediaStore
 import android.view.Gravity
 import android.view.View
-import android.widget.*
-import android.graphics.Color
-import androidx.activity.ComponentActivity
-import androidx.core.app.ActivityCompat
-import androidx.core.content.ContextCompat
-import androidx.media3.common.MediaItem
-import androidx.media3.session.MediaController
-import androidx.media3.session.SessionToken
-import com.google.common.util.concurrent.ListenableFuture
+import android.widget.ArrayAdapter
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.TextView
+import android.widget.Toast
 
-data class Song(val title: String, val artist: String, val uri: Uri)
+import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
 
 class MainActivity : ComponentActivity() {
+
+    private lateinit var player: ExoPlayer
+
+    private lateinit var songList: ListView
+    private lateinit var titleText: TextView
+    private lateinit var artistText: TextView
+    private lateinit var playButton: Button
+    private lateinit var shuffleButton: Button
+    private lateinit var repeatButton: Button
+
     private val songs = mutableListOf<Song>()
-    private lateinit var listView: ListView
-    private lateinit var nowPlaying: TextView
-    private lateinit var controllerFuture: ListenableFuture<MediaController>
-    private var mediaController: MediaController? = null
+
     private var currentIndex = -1
-    private val requestCode = 410
+    private var shuffleEnabled = false
+    private var repeatEnabled = false
+
+    data class Song(
+        val id: Long,
+        val title: String,
+        val artist: String,
+        val uri: Uri
+    )
+
+    private val permissionLauncher =
+        registerForActivityResult(
+            ActivityResultContracts.RequestPermission()
+        ) { granted ->
+
+            if (granted) {
+                loadMusic()
+            } else {
+                Toast.makeText(
+                    this,
+                    "音楽ファイルへのアクセスが必要です",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = Color.rgb(18, 18, 18)
-        window.navigationBarColor = Color.rgb(18, 18, 18)
-        buildUi()
-        if (hasAudioPermission()) loadSongs() else requestAudioPermission()
-        connectPlayback()
+
+        player = ExoPlayer.Builder(this).build()
+
+        player.addListener(object : Player.Listener {
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                playButton.text =
+                    if (isPlaying) "一時停止" else "再生"
+            }
+
+            override fun onMediaItemTransition(
+                mediaItem: MediaItem?,
+                reason: Int
+            ) {
+                updateCurrentSong()
+            }
+        })
+
+        createLayout()
+        checkPermission()
     }
 
-    private fun buildUi() {
-        val layout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(20, 24, 20, 16)
-            setBackgroundColor(Color.rgb(18, 18, 18))
-        }
-        val title = TextView(this).apply {
-            text = "Simple Player"
-            textSize = 27f
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, 14)
-        }
-        nowPlaying = TextView(this).apply {
-            text = "曲を選択してください"
-            textSize = 14f
-            setTextColor(Color.LTGRAY)
-            setPadding(0, 4, 0, 12)
-        }
-        listView = ListView(this).apply {
-            divider = android.graphics.drawable.ColorDrawable(Color.DKGRAY)
-            dividerHeight = 1
-            setBackgroundColor(Color.rgb(18, 18, 18))
-        }
-        listView.setOnItemClickListener { _, _, position, _ -> playSong(position) }
+    private fun createLayout() {
 
-        val controls = LinearLayout(this).apply {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(24, 24, 24, 24)
+        }
+
+        val appTitle = TextView(this).apply {
+            text = "Simple Player"
+            textSize = 28f
+            gravity = Gravity.CENTER
+            setPadding(0, 12, 0, 20)
+        }
+
+        titleText = TextView(this).apply {
+            text = "曲を選択してください"
+            textSize = 20f
+            gravity = Gravity.CENTER
+            setPadding(0, 12, 0, 6)
+        }
+
+        artistText = TextView(this).apply {
+            text = "アーティスト"
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, 20)
+        }
+
+        songList = ListView(this)
+
+        songList.onItemClickListener =
+            android.widget.AdapterView.OnItemClickListener {
+                    _, _, position, _ ->
+                playSong(position)
+            }
+
+        val controlRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
-        fun button(label: String, action: () -> Unit): Button =
-            Button(this).apply { text = label; setOnClickListener { action() } }
 
-        controls.addView(button("⏮") { mediaController?.seekToPreviousMediaItem() })
-        controls.addView(button("▶ / ❚❚") {
-            mediaController?.let { if (it.isPlaying) it.pause() else it.play() }
-        })
-        controls.addView(button("⏭") { mediaController?.seekToNextMediaItem() })
-
-        layout.addView(title)
-        layout.addView(nowPlaying)
-        layout.addView(listView, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
-        ))
-        layout.addView(controls)
-        setContentView(layout)
-    }
-
-    private fun connectPlayback() {
-        val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
-        controllerFuture = MediaController.Builder(this, token).buildAsync()
-        controllerFuture.addListener({
-            try {
-                mediaController = controllerFuture.get()
-            } catch (_: Exception) {
-                Toast.makeText(this, "プレイヤーを起動できませんでした", Toast.LENGTH_SHORT).show()
+        val previousButton = Button(this).apply {
+            text = "前へ"
+            setOnClickListener {
+                playPrevious()
             }
-        }, ContextCompat.getMainExecutor(this))
+        }
+
+        playButton = Button(this).apply {
+            text = "再生"
+            setOnClickListener {
+                togglePlayback()
+            }
+        }
+
+        val nextButton = Button(this).apply {
+            text = "次へ"
+            setOnClickListener {
+                playNext()
+            }
+        }
+
+        controlRow.addView(previousButton)
+        controlRow.addView(playButton)
+        controlRow.addView(nextButton)
+
+        val optionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+
+        shuffleButton = Button(this).apply {
+            text = "シャッフル OFF"
+            setOnClickListener {
+                toggleShuffle()
+            }
+        }
+
+        repeatButton = Button(this).apply {
+            text = "リピート OFF"
+            setOnClickListener {
+                toggleRepeat()
+            }
+        }
+
+        optionRow.addView(shuffleButton)
+        optionRow.addView(repeatButton)
+
+        root.addView(appTitle)
+        root.addView(titleText)
+        root.addView(artistText)
+        root.addView(controlRow)
+        root.addView(optionRow)
+
+        root.addView(
+            songList,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        )
+
+        setContentView(root)
     }
 
-    private fun hasAudioPermission(): Boolean {
-        val permission = if (Build.VERSION.SDK_INT >= 33)
-            Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE
-        return ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
-    }
+    private fun checkPermission() {
 
-    private fun requestAudioPermission() {
-        val permission = if (Build.VERSION.SDK_INT >= 33)
-            Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE
-        ActivityCompat.requestPermissions(this, arrayOf(permission), requestCode)
-    }
+        val permission =
+            if (Build.VERSION.SDK_INT >= 33) {
+                Manifest.permission.READ_MEDIA_AUDIO
+            } else {
+                Manifest.permission.READ_EXTERNAL_STORAGE
+            }
 
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == this.requestCode && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
-            loadSongs()
+        if (
+            ContextCompat.checkSelfPermission(
+                this,
+                permission
+            ) == PackageManager.PERMISSION_GRANTED
+        ) {
+            loadMusic()
         } else {
-            Toast.makeText(this, "音楽ファイルへのアクセスを許可してください", Toast.LENGTH_LONG).show()
+            permissionLauncher.launch(permission)
         }
     }
 
-    private fun loadSongs() {
+    private fun loadMusic() {
+
         songs.clear()
-        val collection = if (Build.VERSION.SDK_INT >= 29)
-            MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
-        else MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+
+        val collection =
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+
         val projection = arrayOf(
             MediaStore.Audio.Media._ID,
             MediaStore.Audio.Media.TITLE,
             MediaStore.Audio.Media.ARTIST
         )
-        val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
-        val sortOrder = "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC"
-        val cursor: Cursor? = contentResolver.query(collection, projection, selection, null, sortOrder)
-        cursor?.use {
-            val idCol = it.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
-            val titleCol = it.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
-            val artistCol = it.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
-            while (it.moveToNext()) {
-                val id = it.getLong(idCol)
-                val name = it.getString(titleCol) ?: "タイトル不明"
-                val artist = it.getString(artistCol) ?: "アーティスト不明"
-                val uri = Uri.withAppendedPath(collection, id.toString())
-                songs.add(Song(name, artist, uri))
+
+        val selection =
+            "${MediaStore.Audio.Media.IS_MUSIC} != 0"
+
+        val sortOrder =
+            "${MediaStore.Audio.Media.TITLE} ASC"
+
+        var cursor: Cursor? = null
+
+        try {
+
+            cursor = contentResolver.query(
+                collection,
+                projection,
+                selection,
+                null,
+                sortOrder
+            )
+
+            cursor?.use {
+
+                val idColumn =
+                    it.getColumnIndexOrThrow(
+                        MediaStore.Audio.Media._ID
+                    )
+
+                val titleColumn =
+                    it.getColumnIndexOrThrow(
+                        MediaStore.Audio.Media.TITLE
+                    )
+
+                val artistColumn =
+                    it.getColumnIndexOrThrow(
+                        MediaStore.Audio.Media.ARTIST
+                    )
+
+                while (it.moveToNext()) {
+
+                    val id = it.getLong(idColumn)
+
+                    val title =
+                        it.getString(titleColumn)
+                            ?: "不明な曲"
+
+                    val artist =
+                        it.getString(artistColumn)
+                            ?: "不明なアーティスト"
+
+                    val uri = Uri.withAppendedPath(
+                        collection,
+                        id.toString()
+                    )
+
+                    songs.add(
+                        Song(
+                            id,
+                            title,
+                            artist,
+                            uri
+                        )
+                    )
+                }
             }
+
+            updateSongList()
+
+            Toast.makeText(
+                this,
+                "${songs.size} 曲を読み込みました",
+                Toast.LENGTH_SHORT
+            ).show()
+
+        } catch (e: Exception) {
+
+            Toast.makeText(
+                this,
+                "音楽の読み込みに失敗しました: ${e.message}",
+                Toast.LENGTH_LONG
+            ).show()
         }
-        val adapter = object : ArrayAdapter<Song>(this, android.R.layout.simple_list_item_2, android.R.id.text1, songs) {
-            override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View {
-                val row = super.getView(position, convertView, parent)
-                val primary = row.findViewById<TextView>(android.R.id.text1)
-                val secondary = row.findViewById<TextView>(android.R.id.text2)
-                primary.setTextColor(Color.WHITE)
-                secondary.setTextColor(Color.LTGRAY)
-                primary.text = songs[position].title
-                secondary.text = songs[position].artist
-                row.setBackgroundColor(Color.rgb(18, 18, 18))
-                return row
-            }
+    }
+
+    private fun updateSongList() {
+
+        val items = songs.map {
+            "${it.title}\n${it.artist}"
         }
-        listView.adapter = adapter
-        if (songs.isEmpty()) nowPlaying.text = "端末内に音楽ファイルが見つかりません"
+
+        val adapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_list_item_1,
+            items
+        )
+
+        songList.adapter = adapter
+
+        if (songs.isEmpty()) {
+            titleText.text = "音楽ファイルがありません"
+        }
     }
 
     private fun playSong(index: Int) {
-        val player = mediaController ?: run {
-            Toast.makeText(this, "プレイヤーを準備中です。少し待ってください", Toast.LENGTH_SHORT).show()
+
+        if (index !in songs.indices) return
+
+        currentIndex = index
+
+        val song = songs[index]
+
+        try {
+
+            player.setMediaItem(
+                MediaItem.fromUri(song.uri)
+            )
+
+            player.prepare()
+            player.play()
+
+            updateCurrentSong()
+
+        } catch (e: Exception) {
+
+            Toast.makeText(
+                this,
+                "再生できませんでした",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    private fun updateCurrentSong() {
+
+        val index = player.currentMediaItemIndex
+
+        if (index in songs.indices) {
+
+            currentIndex = index
+
+            val song = songs[index]
+
+            titleText.text = song.title
+            artistText.text = song.artist
+        }
+
+        playButton.text =
+            if (player.isPlaying) "一時停止" else "再生"
+    }
+
+    private fun togglePlayback() {
+
+        if (songs.isEmpty()) {
+            Toast.makeText(
+                this,
+                "音楽ファイルがありません",
+                Toast.LENGTH_SHORT
+            ).show()
             return
         }
-        if (index !in songs.indices) return
-        currentIndex = index
-        val items = songs.map { MediaItem.fromUri(it.uri) }
-        player.setMediaItems(items, index, 0L)
-        player.prepare()
-        player.play()
-        nowPlaying.text = "再生中：${songs[index].title}"
+
+        if (player.isPlaying) {
+
+            player.pause()
+
+        } else {
+
+            if (currentIndex == -1) {
+                playSong(0)
+            } else {
+                player.play()
+            }
+        }
+
+        playButton.text =
+            if (player.isPlaying) "一時停止" else "再生"
+    }
+
+    private fun playNext() {
+
+        if (songs.isEmpty()) return
+
+        if (shuffleEnabled) {
+            val nextIndex = songs.indices.random()
+            playSong(nextIndex)
+        } else {
+            val nextIndex =
+                (currentIndex + 1) % songs.size
+
+            playSong(nextIndex)
+        }
+    }
+
+    private fun playPrevious() {
+
+        if (songs.isEmpty()) return
+
+        val previousIndex =
+            if (currentIndex <= 0) {
+                songs.size - 1
+            } else {
+                currentIndex - 1
+            }
+
+        playSong(previousIndex)
+    }
+
+    private fun toggleShuffle() {
+
+        shuffleEnabled = !shuffleEnabled
+
+        player.shuffleModeEnabled = shuffleEnabled
+
+        shuffleButton.text =
+            if (shuffleEnabled) {
+                "シャッフル ON"
+            } else {
+                "シャッフル OFF"
+            }
+    }
+
+    private fun toggleRepeat() {
+
+        repeatEnabled = !repeatEnabled
+
+        player.repeatMode =
+            if (repeatEnabled) {
+                Player.REPEAT_MODE_ONE
+            } else {
+                Player.REPEAT_MODE_OFF
+            }
+
+        repeatButton.text =
+            if (repeatEnabled) {
+                "リピート ON"
+            } else {
+                "リピート OFF"
+            }
     }
 
     override fun onDestroy() {
-        MediaController.releaseFuture(controllerFuture)
-        mediaController = null
+
+        player.release()
+
         super.onDestroy()
     }
 }
