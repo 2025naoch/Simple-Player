@@ -1,21 +1,18 @@
 # Simple Player
 
-端末内の音楽ファイルを再生するAndroidアプリです。YouTube Music連携・オンライン音源取得機能はありません。
+端末内の音楽ファイルを再生するAndroidアプリの最小プロジェクトです。
 
-## GitHub ActionsでAPKを作る（PCへのAndroid SDK手動インストール不要）
+## 特徴
+- 端末内音楽ライブラリの読み込み
+- Media3 ExoPlayerによる再生
+- MediaSessionServiceによるバックグラウンド再生
+- 通知・ロック画面のメディア操作連携
+- シャッフル・1曲リピート
+- YouTube Music連携なし、オンライン音楽再生なし
 
-1. ZIPを展開します。
-2. GitHubで新しいリポジトリを作成します。
-3. 展開したフォルダー内の全ファイルと `.github` フォルダーを、リポジトリの `main` ブランチへアップロードします。
-4. GitHubリポジトリの **Actions** タブを開きます。
-5. **Build Simple Player APK** を選び、**Run workflow** を押します。
-6. ビルド成功後、実行結果ページ下部の **Artifacts** から `SimplePlayer-debug-apk` をダウンロードします。
-7. ZIPを展開すると `app-debug.apk` が入っています。
+## APK作成
+GitHubへプロジェクトをアップロードし、Actionsの「Build Simple Player APK」を実行します。
+成功後、Artifactsから `SimplePlayer-debug-apk` をダウンロードします。
 
-GitHub Actionsがクラウド上でJava・Android SDK・Gradleを準備します。PCへのAndroid SDK手動インストールは不要です。GitHubアカウントとインターネット接続は必要です。
-
-## 現在の実装
-- 端末内の音楽ファイル一覧
-- 再生・一時停止・前後の曲への移動
-- Media3によるバックグラウンド再生とメディア通知
-- Android 13以降の音楽アクセス権限
+## 注意
+これはバックグラウンド再生の土台を含む初期版です。端末やAndroidバージョンによる実機テストが必要です。
