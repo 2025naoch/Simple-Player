@@ -1,3 +1,4 @@
+
 name: Build Simple Player APK
 
 on:
@@ -19,7 +20,8 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - uses: android-actions/setup-android@v3
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
 
       - uses: gradle/actions/setup-gradle@v4
         with:
